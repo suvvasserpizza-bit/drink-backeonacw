@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>飲料店後台</title>
+<script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
+<script type="text/javascript">
+  (function() {
+    emailjs.init({
+      publicKey: "SVQrfPVx8zc7ac5ne",
+    });
+  })();
+</script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{font-family:-apple-system,system-ui,sans-serif;background:#0d1117;color:#c9d1d9;min-height:100vh;}
+header{background:#161b22;padding:18px 0;text-align:center;font-size:1.45rem;color:#fff;font-weight:600;border-bottom:1px solid #30363d;position:sticky;top:0;z-index:10;}
+.page{display:none;padding:16px 16px 100px;}
+.page.active{display:block;}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+.card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:20px 16px 16px;text-align:center;position:relative;}
+.card.low{border-color:#daaa3f;}
+.card.critical{border-color:#f85149;animation:g 2s infinite alternate;}
+.name{font-size:0.95rem;color:#8b949e;margin-bottom:6px;}
+.value{font-size:2.4rem;font-weight:600;color:#fff;}
+.refill{position:absolute;top:8px;right:8px;width:34px;height:34px;border-radius:50%;background:#238636;color:#fff;border:none;font-size:1.2rem;font-weight:bold;cursor:pointer;}
+.summary{background:#161b22;border:1px solid #30363d;border-radius:12px;margin:16px;padding:22px;text-align:center;font-size:1.9rem;color:#79c0ff;font-weight:600;}
+.list{padding:0 16px;margin-top:10px;}
+.item{border-bottom:1px solid #30363d;padding:12px 0;display:flex;justify-content:space-between;font-size:0.95rem;}
+.chart-box{background:#161b22;border:1px solid #30363d;border-radius:12px;margin:16px;padding:20px;}
+.chart-title{text-align:center;margin-bottom:15px;color:#8b949e;font-weight:600;}
+.btn-clear,.btn-wash{display:block;width:88%;max-width:420px;margin:30px auto;padding:16px;background:#f85149;color:#fff;border:none;border-radius:12px;font-size:1.15rem;font-weight:600;cursor:pointer;}
+.btn-wash{background:#ffa13d;} /* 與清空按鈕區別顏色 */
+.tab-bar{position:fixed;bottom:0;left:0;right:0;background:#010409;border-top:1px solid #30363d;display:flex;height:68px;z-index:100;}
+.tab-btn{flex:1;color:#8b949e;text-align:center;padding-top:14px;font-size:0.92rem;font-weight:500;}
+.tab-btn.active{color:#79c0ff;border-top:3px solid #79c0ff;padding-top:11px;}
+@keyframes g{from{box-shadow:0 0 0 8px #f85149}to{box-shadow:0 0 20px #f85149}}
+</style>
+</head>
+<body>
+<header>飲料店後台</header>
+<div id="p1" class="page active"><div class="grid" id="grid"></div></div>
+<div id="p2" class="page">
+  <div class="summary" id="todayTotal">今日總金額：$0</div>
+  <div class="list" id="orderList"></div>
+  <button class="btn-clear" onclick="clearTodayOrders()">清空今日訂單與營收</button>
+  <button class="btn-wash" onclick="triggerWash()">清洗水管</button>
+</div>
+<div id="p3" class="page">
+  <div class="chart-box"><div class="chart-title">飲料種類占比</div><canvas id="drinkChart"></canvas></div>
+  <div class="chart-box"><div class="chart-title">大小杯比例</div><canvas id="sizeChart"></canvas></div>
+  <div class="chart-box"><div class="chart-title">加購配料率</div><canvas id="toppingChart"></canvas></div>
+</div>
+<div class="tab-bar">
+  <div class="tab-btn active" onclick="go(1)">庫存</div>
+  <div class="tab-btn" onclick="go(2)">營收</div>
+  <div class="tab-btn" onclick="go(3)">數據</div>
+</div>
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyC6iJdSAQRjZ1rylcaaoyVpWYbxT2aNeGY",
+  authDomain: "drinkmachine-d6275.firebaseapp.com",
+  databaseURL: "https://drinkmachine-d6275-default-rtdb.firebaseio.com",
+  projectId: "drinkmachine-d6275",
+  storageBucket: "drinkmachine-d6275.appspot.com",
+  messagingSenderId: "884969480731",
+  appId: "1:884969480731:web:2470e94a37bc9957f60ebe"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+const stockRef = db.ref('stock');
+const ordersRef = db.ref('orders');
+const washRef = db.ref('wash'); // 新增：用來觸發清洗的節點
+const serviceID = "service_ovjeslt";
+const templateID = "template_zfojdto";
+const items = [
+  {k:'pearl',name:'果凍'},
+  {k:'aloe',name:'蘆薈'},
+  {k:'blackTea',name:'紅茶'},
+  {k:'greenTea',name:'綠茶'},
+  {k:'milkTea',name:'奶茶'}
+];
+let stock = {pearl:20, aloe:20, blackTea:20, greenTea:20, milkTea:20};
+let todayRevenue = 0;
+let todayOrders = [];
+let processed = new Set();
+
+// 新增：觸發清洗水管函數
+function triggerWash() {
+  if (confirm('確定要啟動清洗水管程序嗎？這會通知點餐機開始清洗。')) {
+    washRef.set("washone").then(() => {
+      alert('已發送清洗指令！');
+    }).catch((error) => {
+      alert('發送失敗：' + error.message);
+    });
+  }
+}
+
+// 新增：穩定可靠的低庫存提醒函數
+function checkAndSendLowStockEmail(key, itemName, currentAmount, deductAmount) {
+  const newAmount = currentAmount - deductAmount;
+  if (newAmount > 5) return;
+  if (currentAmount <= 5) return;
+  const templateParams = {
+    item_name: itemName,
+    current_stock: newAmount.toFixed(1),
+    message: `警告！${itemName} 剛剛被用掉，目前只剩 ${newAmount.toFixed(1)} 份，請立即補貨！`
+  };
+  emailjs.send(serviceID, templateID, templateParams)
+    .then(() => console.log('低庫存提醒信成功寄出！'))
+    .catch((error) => console.error('寄信失敗！', error));
+}
+function go(n){
+  document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
+  document.getElementById('p'+n).classList.add('active');
+  document.querySelectorAll('.tab-btn')[n-1].classList.add('active');
+  if(n===1) renderStock();
+  if(n===3) drawCharts();
+}
+function renderStock(){
+  const g=document.getElementById('grid'); g.innerHTML='';
+  items.forEach(i=>{
+    const v = parseFloat(stock[i.k]||0).toFixed(1);
+    const card=document.createElement('div');
+    card.className='card';
+    if(v<=3) card.classList.add('critical');
+    else if(v<=6) card.classList.add('low');
+    card.innerHTML=`<div class="name">${i.name}</div><div class="value">${v}</div><button class="refill" onclick="refill('${i.k}')">+</button>`;
+    g.appendChild(card);
+  });
+}
+function refill(k){
+  if(confirm('補滿至20份？')){
+    stock[k]=20;
+    stockRef.child(k).set(20);
+    renderStock();
+  }
+}
+ordersRef.on('child_added', snap => {
+  const o = snap.val();
+  if(o.status !== 'pending' || processed.has(snap.key)) return;
+  processed.add(snap.key);
+  const big = o.size === '大杯' ? 1 : 0.7;
+  const toppings = (o.topping || '').split(', ').map(t => t.trim()).filter(t => t);
+  const hasPearl = toppings.includes('果凍');
+  const hasAloe = toppings.includes('蘆薈');
+  const pearlNeed = hasPearl ? 1 : 0;
+  const aloeNeed = hasAloe ? 1 : 0;
+  const teaKey = o.drink==='紅茶'?'blackTea' : o.drink==='綠茶'?'greenTea':'milkTea';
+  const missing = [];
+  if(stock.pearl < pearlNeed) missing.push('果凍');
+  if(stock.aloe < aloeNeed) missing.push('蘆薈');
+  if(stock[teaKey] < big) missing.push(o.drink);
+  if(missing.length > 0){
+    alert(`缺料警告！缺少：${missing.join('、')}`);
+    return;
+  }
+  if(pearlNeed > 0) {
+    checkAndSendLowStockEmail('pearl', '果凍', stock.pearl, pearlNeed);
+  }
+  if(aloeNeed > 0) {
+    checkAndSendLowStockEmail('aloe', '蘆薈', stock.aloe, aloeNeed);
+  }
+  checkAndSendLowStockEmail(teaKey, o.drink, stock[teaKey], big);
+  const updates = {};
+  if(pearlNeed > 0) updates.pearl = stock.pearl - pearlNeed;
+  if(aloeNeed > 0) updates.aloe = stock.aloe - aloeNeed;
+  updates[teaKey] = stock[teaKey] - big;
+  stockRef.update(updates);
+  let price = 15;
+  if(o.size === '大杯') price += 5;
+  price += (hasPearl ? 5 : 0) + (hasAloe ? 5 : 0);
+  todayRevenue += price;
+  const timeStr = new Date(o.timestamp).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit'});
+  todayOrders.push({
+    time: timeStr,
+    text: `${o.drink}${o.size}・${o.topping || '不加配料'}`,
+    price: price
+  });
+  updateRevenueList();
+  if(document.getElementById('p3').classList.contains('active')) drawCharts();
+});
+function updateRevenueList(){
+  document.getElementById('todayTotal').textContent = `今日總金額：$${todayRevenue}`;
+  const list = document.getElementById('orderList');
+  list.innerHTML = '';
+  [...todayOrders].reverse().forEach(item => {
+    const div = document.createElement('div');
+    div.className = 'item';
+    div.innerHTML = `<div>${item.time}　${item.text}</div><div>$${item.price}</div>`;
+    list.appendChild(div);
+  });
+}
+function drawCharts(){
+  Object.values(window.charts||{}).forEach(c=>c&&c.destroy());
+  window.charts = {};
+  const s = {
+    drink:{紅茶:0,綠茶:0,奶茶:0},
+    size:{大杯:0,小杯:0},
+    topping:{果凍:0,蘆薈:0,不加:0}
+  };
+  todayOrders.forEach(o=>{
+    const drinkName = o.text.slice(0,2);
+    s.drink[drinkName]++;
+    s.size[o.text.includes('大杯')?'大杯':'小杯']++;
+    if(o.text.includes('果凍')) s.topping.果凍++;
+    if(o.text.includes('蘆薈')) s.topping.蘆薈++;
+    if(!o.text.includes('果凍') && !o.text.includes('蘆薈')) s.topping.不加++;
+  });
+  window.charts.drink = new Chart('drinkChart',{type:'doughnut',data:{labels:['紅茶','綠茶','奶茶'],datasets:[{data:[s.drink.紅茶,s.drink.綠茶,s.drink.奶茶],backgroundColor:['#58a6ff','#39d353','#ff7b72']}]}});
+  window.charts.size = new Chart('sizeChart',{type:'pie',data:{labels:['大杯','小杯'],datasets:[{data:[s.size.大杯,s.size.小杯],backgroundColor:['#58a6ff','#444']}]}});
+  window.charts.topping = new Chart('toppingChart',{
+    type:'bar',
+    data:{
+      labels:['加果凍','加蘆薈','不加配料'],
+      datasets:[{
+        data:[s.topping.果凍, s.topping.蘆薈, s.topping.不加],
+        backgroundColor:['#ff9f40','#66bb6a','#8b949e']
+      }]
+    },
+    options:{
+      plugins:{legend:{display:false}},
+      scales:{y:{beginAtZero:true}}
+    }
+  });
+}
+function clearTodayOrders(){
+  if(!confirm('確定要清空今日所有訂單與營收統計嗎？')) return;
+  todayRevenue = 0;
+  todayOrders = [];
+  processed = new Set();
+  updateRevenueList();
+  const today = new Date().toISOString().slice(0,10);
+  ordersRef.once('value').then(snap=>{
+    const updates = {};
+    snap.forEach(child=>{
+      const o = child.val();
+      if(o.timestamp){
+        const orderDate = new Date(o.timestamp).toISOString().slice(0,10);
+        if(orderDate === today && o.status==='pending'){
+          updates[child.key] = null;
+        }
+      }
+    });
+    ordersRef.update(updates).then(()=>alert('已清空今日訂單'));
+  });
+}
+stockRef.on('value', snap => {
+  const data = snap.val();
+  if(data){
+    Object.assign(stock, data);
+    renderStock();
+  }
+});
+stockRef.once('value', snap => {
+  if(!snap.exists()){
+    stockRef.set({pearl:20, aloe:20, blackTea:20, greenTea:20, milkTea:20});
+  }
+});
+go(1);
+</script>
+</body>
+</html>
